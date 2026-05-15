@@ -46,14 +46,15 @@ class ImageGridComposer:
                 "排序方式": (["文件名升序", "文件名降序", "修改时间升序", "修改时间降序"],),
                 "填充方式": (["等比适配", "等比裁剪", "拉伸填满"],),
                 "背景颜色": (
-                    "STRING",
+                    "COLOR",
                     {
                         "default": "#000000",
-                        "multiline": False,
-                        "placeholder": "#000000",
+                        "tooltip": "使用原生颜色条调色。",
                     },
                 ),
-                "间距": ("INT", {"default": 0, "min": 0, "max": 512, "step": 1}),
+                "背景透明度": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "横向间距": ("INT", {"default": 0, "min": 0, "max": 512, "step": 1}),
+                "纵向间距": ("INT", {"default": 0, "min": 0, "max": 512, "step": 1}),
                 "输出单格宽度": ("INT", {"default": 0, "min": 0, "max": 4096, "step": 8}),
                 "输出单格高度": ("INT", {"default": 0, "min": 0, "max": 4096, "step": 8}),
             },
@@ -75,13 +76,16 @@ class ImageGridComposer:
         排序方式="文件名升序",
         填充方式="等比适配",
         背景颜色="#000000",
-        间距=0,
+        背景透明度=1.0,
+        横向间距=0,
+        纵向间距=0,
         输出单格宽度=0,
         输出单格高度=0,
     ):
         rows = int(行数)
         columns = int(列数)
-        gap = int(间距)
+        gap_x = int(横向间距)
+        gap_y = int(纵向间距)
         cell_count = rows * columns
 
         if 启用路径读取:
@@ -103,16 +107,16 @@ class ImageGridComposer:
             images = images[:cell_count]
 
         tile_width, tile_height = self._resolve_cell_size(images[0], 输出单格宽度, 输出单格高度)
-        background = self._parse_color(背景颜色)
-        canvas_width = columns * tile_width + (columns - 1) * gap
-        canvas_height = rows * tile_height + (rows - 1) * gap
-        canvas = Image.new("RGB", (canvas_width, canvas_height), background)
+        background = self._parse_color(背景颜色, 背景透明度)
+        canvas_width = columns * tile_width + (columns - 1) * gap_x
+        canvas_height = rows * tile_height + (rows - 1) * gap_y
+        canvas = Image.new("RGBA", (canvas_width, canvas_height), background)
 
         for index, image in enumerate(images):
             row = index // columns
             column = index % columns
-            x = column * (tile_width + gap)
-            y = row * (tile_height + gap)
+            x = column * (tile_width + gap_x)
+            y = row * (tile_height + gap_y)
             tile = self._fit_image(image, tile_width, tile_height, 填充方式, background)
             canvas.paste(tile, (x, y))
 
@@ -166,11 +170,17 @@ class ImageGridComposer:
         images = []
         for item in tensor:
             array = (item.numpy() * 255.0).round().astype(np.uint8)
-            images.append(Image.fromarray(array, mode="RGB"))
+            if array.shape[-1] == 4:
+                images.append(Image.fromarray(array, mode="RGBA"))
+            else:
+                images.append(Image.fromarray(array, mode="RGB"))
         return images
 
     def _pil_to_tensor(self, image):
-        array = np.asarray(image).astype(np.float32) / 255.0
+        if image.mode == "RGBA":
+            array = np.asarray(image).astype(np.float32) / 255.0
+        else:
+            array = np.asarray(image.convert("RGBA")).astype(np.float32) / 255.0
         return torch.from_numpy(array).unsqueeze(0)
 
     def _resolve_cell_size(self, first_image, width, height):
@@ -180,28 +190,34 @@ class ImageGridComposer:
         return max(1, tile_width), max(1, tile_height)
 
     def _fit_image(self, image, width, height, fit_mode, background):
-        image = image.convert("RGB")
+        image = image.convert("RGBA")
         if fit_mode == "拉伸填满":
             return image.resize((width, height), Image.Resampling.LANCZOS)
         if fit_mode == "等比裁剪":
             return ImageOps.fit(image, (width, height), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
 
-        tile = Image.new("RGB", (width, height), background)
+        tile = Image.new("RGBA", (width, height), background)
         fitted = ImageOps.contain(image, (width, height), method=Image.Resampling.LANCZOS)
         x = (width - fitted.width) // 2
         y = (height - fitted.height) // 2
-        tile.paste(fitted, (x, y))
+        tile.paste(fitted, (x, y), fitted)
         return tile
 
-    def _parse_color(self, color_text):
+    def _parse_color(self, color_text, opacity=1.0):
         text = str(color_text or "#000000").strip()
         if not text.startswith("#"):
             text = f"#{text}"
         if len(text) == 4:
             text = "#" + "".join(char * 2 for char in text[1:])
+        if len(text) == 8:
+            text = text[:7]
         if len(text) != 7:
             raise ValueError("背景颜色请使用 #RRGGBB 格式，例如 #000000。")
         try:
-            return tuple(int(text[index : index + 2], 16) for index in (1, 3, 5))
+            r = int(text[1:3], 16)
+            g = int(text[3:5], 16)
+            b = int(text[5:7], 16)
+            a = int(max(0.0, min(1.0, float(opacity))) * 255)
+            return r, g, b, a
         except ValueError as exc:
             raise ValueError("背景颜色请使用 #RRGGBB 格式，例如 #000000。") from exc
